@@ -53,6 +53,9 @@ ADD_BUY_LAMPORTS = 40_000_000            # 0.04 SOL scale-in -> ~0.05 total.
 MIN_REAL_RESERVES_FIRST = 1_000_000_000  # 1 SOL real reserves to buy 0.01.
 MIN_REAL_RESERVES_ADD = 5_000_000_000    # 5 SOL real reserves to add 0.04.
 MIN_ENTRY_RISE_BPS = 100                  # buy only above launch price +1%.
+MAX_ENTRY_RISE_BPS = 100000               # do not chase a coin already up
+                                          # more than this vs launch (a
+                                          # vertical spike usually reverts).
 ADD_RISE_BPS = 2000                       # scale in only at +20% vs first lot.
 TAKE_PROFIT_BPS = 4000                    # +40% vs first-lot entry price.
 STOP_LOSS_BPS = -2500                     # -25% vs first-lot entry price.
@@ -278,6 +281,8 @@ class Bot:
             cur_vq, cur_vt = price_num(curve)
             rise = ratio_bps(cur_vq, cur_vt, coin.launch_vq, coin.launch_vt)
             if rise is None or rise < MIN_ENTRY_RISE_BPS:
+                continue
+            if rise > MAX_ENTRY_RISE_BPS:
                 continue
             cap = state.max_buy_lamports(mint)
             if cap < FIRST_BUY_LAMPORTS:
