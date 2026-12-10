@@ -51,15 +51,20 @@ FIRST_BUY_LAMPORTS = 10_000_000          # 0.01 SOL: smallest stake the size
                                           # floor for a counted round trip.
 ADD_BUY_LAMPORTS = 40_000_000            # 0.04 SOL scale-in -> ~0.05 total.
 MIN_REAL_RESERVES_FIRST = 1_000_000_000  # 1 SOL real reserves to buy 0.01.
-MIN_REAL_RESERVES_ADD = 5_000_000_000    # 5 SOL real reserves to add 0.04.
+MIN_REAL_RESERVES_ADD = 1000000000000000000
 MIN_ENTRY_RISE_BPS = 100                  # buy only above launch price +1%.
-MAX_ENTRY_RISE_BPS = 100000               # do not chase a coin already up
+MAX_ENTRY_RISE_BPS = 2500
                                           # more than this vs launch (a
                                           # vertical spike usually reverts).
 ADD_RISE_BPS = 2000                       # scale in only at +20% vs first lot.
-TAKE_PROFIT_BPS = 4000                    # +40% vs first-lot entry price.
-STOP_LOSS_BPS = -2500                     # -25% vs first-lot entry price.
-TIME_EXIT_SLOTS = 400                     # sell a stalled position after this
+ADD_QUICK_SLOTS = 0                       # ...or within this many slots of the
+                                          # first lot, whatever the move (0 =
+                                          # off): tops the stake up to ~0.05
+                                          # SOL at near-entry price as soon
+                                          # as the size cap allows it.
+TAKE_PROFIT_BPS = 2500
+STOP_LOSS_BPS = -1500
+TIME_EXIT_SLOTS = 200
                                           # many slots (~85 s of chain time).
 MAX_SLIPPAGE_BPS = 500                    # 5%: a fill worse than this is
                                           # rejected for free, so we retry
@@ -237,7 +242,14 @@ class Bot:
                 continue
             cur_vq, cur_vt = price_num(curve)
             move = ratio_bps(cur_vq, cur_vt, coin.first_lot_vq, coin.first_lot_vt)
-            if move is None or move < ADD_RISE_BPS:
+            if move is None:
+                continue
+            quick = (
+                ADD_QUICK_SLOTS > 0
+                and coin.first_lot_slot >= 0
+                and state.slot - coin.first_lot_slot <= ADD_QUICK_SLOTS
+            )
+            if not quick and move < ADD_RISE_BPS:
                 continue
             cap = state.max_buy_lamports(mint)
             if cap < ADD_BUY_LAMPORTS:
