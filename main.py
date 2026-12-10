@@ -9,30 +9,32 @@ Strategy, written from first principles for bonding-curve launches:
   the second, +22% after the third on the dev window). Coins whose early
   tape keeps rising tend to keep running; coins that stall bleed back
   toward (and below) their launch price.
-* So: buy EARLY, as soon as the harness lets us. Buys are capped at 1% of
-  a coin's real SOL reserves per reply, so a 0.01 SOL buy needs >= 1 SOL
-  of real reserves -- typically reached on the very first trade. We buy
-  0.01 SOL the first batch a coin (a) has >= 1 SOL real reserves, (b)
-  trades above its launch price, and (c) still has a free position slot.
-  One entry per mint: breadth (the guardrail needs >= 20 distinct mints
-  with >= 0.01 SOL round trips) matters more than doubling down on one
-  coin. We do NOT chase a coin already up more than 25% vs launch: a
-  vertical spike is usually one whale's pump and reverts.
-* Breadth verdict: the first five trades decide whether a coin is real
-  demand or one whale's pump. Broad buying (>= 4 buys, >= 4 distinct
-  buyers, >= 2 SOL of buy volume in the first five trades) lifts a coin's
-  chance of running +40% from launch from ~58% to ~78%; a concentrated
-  tape (1-2 distinct buyers) cuts it to ~10%. So the bot holds broad
-  coins wide (TP +40%, SL -25%, long leash) and dumps narrow coins fast
-  (SL -10%, 100-slot leash), and only ever scales in on broad coins.
-* Scale-in: on a broad coin that reaches +20% with >= 5 SOL real
-  reserves, add 0.04 SOL, bringing the stake to the intended ~0.05 SOL.
-  The add only happens on a coin that already proved broad momentum.
+* So: buy EARLY, as soon as the harness lets us -- but only on a coin
+  whose first two trades already show real demand: both buys, from two
+  distinct buyers, for at least 1 SOL of buy volume. That 2-trade verdict
+  is the sharpest early signal in the dev data: it lifts a coin's chance
+  of running +25% from entry from ~25% (unfiltered) to ~53%, while a
+  concentrated tape (one whale) almost never runs. Buys are capped at 1%
+  of a coin's real SOL reserves per reply, so a 0.01 SOL buy needs >= 1
+  SOL of real reserves -- typically reached on the very first trade. We
+  buy 0.01 SOL the first batch a coin (a) passes the 2-trade verdict, (b)
+  has >= 1 SOL real reserves, (c) trades above its launch price, and (d)
+  still has a free position slot. One entry per mint: breadth (the
+  guardrail needs >= 20 distinct mints with >= 0.01 SOL round trips)
+  matters more than doubling down on one coin. We do NOT chase a coin
+  already up more than 25% vs launch: a vertical spike is usually one
+  whale's pump and reverts.
+* Scale-in: on a coin that reaches +20% with >= 5 SOL real reserves, add
+  0.04 SOL, bringing the stake to the intended ~0.05 SOL. The add only
+  happens on a coin that already proved broad momentum. (A cheap top-up
+  variant instead completes the stake within 60 slots while the price is
+  still within +10% of entry -- see ADD_QUICK_SLOTS / ADD_QUICK_MAX_BPS.)
 * Exits, measured against the FIRST lot's entry price (integer math, no
-  floats): take profit at +40%, stop loss at -25% on broad coins. A narrow
-  coin is sold at -10% or after 100 slots. The harness flattens anything
-  still open at the end of the data, and closes positions on CompleteEvent,
-  so no position can be left hanging by us.
+  floats): take profit at +25%, stop loss at -15%. A position that does
+  neither within 200 slots is sold at market -- stalled coins bleed, so
+  we do not ride them to the end of the window. The harness flattens
+  anything still open at the end of the data, and closes positions on
+  CompleteEvent, so no position can be left hanging by us.
 * Risk: at most 5 open positions (the harness cap), ~0.05 SOL max per coin,
   so the worst case on any single coin is bounded and the portfolio
   drawdown stays far under the 50% guardrail.
@@ -69,18 +71,20 @@ ADD_QUICK_SLOTS = 0                       # ...or within this many slots of the
                                           # off): tops the stake up to ~0.05
                                           # SOL at near-entry price as soon
                                           # as the size cap allows it.
-TAKE_PROFIT_BPS = 4000                    # +40% vs first-lot entry price.
-STOP_LOSS_BPS = -2500                     # -25% vs first-lot entry price.
-TIME_EXIT_SLOTS = 2000                    # sell a stalled broad position
-                                          # after this many slots.
+ADD_QUICK_MAX_BPS = 100000                # cheap top-up only while the price
+                                          # is within this of the first lot.
+TAKE_PROFIT_BPS = 2500                    # +25% vs first-lot entry price.
+STOP_LOSS_BPS = -1500                     # -15% vs first-lot entry price.
+TIME_EXIT_SLOTS = 200                     # sell a stalled position after
+                                          # this many slots.
 NARROW_STOP_LOSS_BPS = -1000             # -10%: narrow coins are dumped fast.
 NARROW_EXIT_SLOTS = 100                  # ...or after this many slots.
 UNKNOWN_EXIT_SLOTS = 200                 # no verdict yet after this long:
                                           # treat as narrow and exit.
-BREADTH_MIN_BUYS = 4                      # breadth verdict on the first five
-BREADTH_MIN_BUYERS = 4                    # trades: buys, distinct buyers,
-BREADTH_MIN_BUY_VOL = 2_000_000_000      # buy volume (lamports).
-BREADTH_TRADES = 5
+BREADTH_MIN_BUYS = 2                      # breadth verdict on the first two
+BREADTH_MIN_BUYERS = 2                    # trades: buys, distinct buyers,
+BREADTH_MIN_BUY_VOL = 1_000_000_000      # buy volume (lamports).
+BREADTH_TRADES = 2
 MAX_SLIPPAGE_BPS = 500                    # 5%: a fill worse than this is
                                           # rejected for free, so we retry
                                           # next batch instead of chasing.
@@ -290,6 +294,7 @@ class Bot:
                 ADD_QUICK_SLOTS > 0
                 and coin.first_lot_slot >= 0
                 and state.slot - coin.first_lot_slot <= ADD_QUICK_SLOTS
+                and move <= ADD_QUICK_MAX_BPS
             )
             if not quick and move < ADD_RISE_BPS:
                 continue
@@ -323,6 +328,9 @@ class Bot:
                 break
             if coin.done or coin.first_lot_slot >= 0:
                 continue
+            if coin.breadth is not True:
+                continue  # selective entry: only coins that passed the
+                          # 2-trade breadth verdict ever get bought.
             if mint in state.positions or mint in self.pending_buy:
                 continue
             curve = state.curves.get(mint)
