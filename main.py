@@ -5,27 +5,34 @@ Strategy, written from first principles for bonding-curve launches:
 
 * A fresh pump.fun coin starts at its CreateEvent price (virtual reserves
   30 SOL / ~1.073e15 tokens). The first real trades are almost always buys,
-  and the price jumps fast (median +7% after the first trade, +14% after the
-  second, +22% after the third on the dev window). Coins whose early tape
-  keeps rising tend to keep running; coins that stall bleed back toward (and
-  below) their launch price.
-* So: buy EARLY, as soon as the harness lets us. Buys are capped at 1% of a
-  coin's real SOL reserves per reply, so a 0.01 SOL buy needs >= 1 SOL of
-  real reserves -- typically reached on the very first trade. We buy 0.01 SOL
-  the first batch a coin (a) has >= 1 SOL real reserves, (b) trades above its
-  launch price, and (c) still has a free position slot. One entry per mint:
-  breadth (the guardrail needs >= 20 distinct mints with >= 0.01 SOL round
-  trips) matters more than doubling down on one coin.
-* Scale-in: once a position is +20% and the coin's real reserves support a
-  0.05 SOL order (>= 5 SOL real), add 0.04 SOL, bringing the stake to the
-  intended ~0.05 SOL. The add only happens on a coin that already proved
-  momentum, never on a stalled one.
+  and the price jumps fast (median +7% after the first trade, +14% after
+  the second, +22% after the third on the dev window). Coins whose early
+  tape keeps rising tend to keep running; coins that stall bleed back
+  toward (and below) their launch price.
+* So: buy EARLY, as soon as the harness lets us. Buys are capped at 1% of
+  a coin's real SOL reserves per reply, so a 0.01 SOL buy needs >= 1 SOL
+  of real reserves -- typically reached on the very first trade. We buy
+  0.01 SOL the first batch a coin (a) has >= 1 SOL real reserves, (b)
+  trades above its launch price, and (c) still has a free position slot.
+  One entry per mint: breadth (the guardrail needs >= 20 distinct mints
+  with >= 0.01 SOL round trips) matters more than doubling down on one
+  coin. We do NOT chase a coin already up more than 25% vs launch: a
+  vertical spike is usually one whale's pump and reverts.
+* Breadth verdict: the first five trades decide whether a coin is real
+  demand or one whale's pump. Broad buying (>= 4 buys, >= 4 distinct
+  buyers, >= 2 SOL of buy volume in the first five trades) lifts a coin's
+  chance of running +40% from launch from ~58% to ~78%; a concentrated
+  tape (1-2 distinct buyers) cuts it to ~10%. So the bot holds broad
+  coins wide (TP +40%, SL -25%, long leash) and dumps narrow coins fast
+  (SL -10%, 100-slot leash), and only ever scales in on broad coins.
+* Scale-in: on a broad coin that reaches +20% with >= 5 SOL real
+  reserves, add 0.04 SOL, bringing the stake to the intended ~0.05 SOL.
+  The add only happens on a coin that already proved broad momentum.
 * Exits, measured against the FIRST lot's entry price (integer math, no
-  floats): take profit at +40%, stop loss at -25%. A position that does
-  neither within TIME_EXIT_SLOTS slots is sold at market -- stalled coins
-  bleed, so we do not ride them to the end of the window. The harness
-  flattens anything still open at the end of the data, and closes positions
-  on CompleteEvent, so no position can be left hanging by us.
+  floats): take profit at +40%, stop loss at -25% on broad coins. A narrow
+  coin is sold at -10% or after 100 slots. The harness flattens anything
+  still open at the end of the data, and closes positions on CompleteEvent,
+  so no position can be left hanging by us.
 * Risk: at most 5 open positions (the harness cap), ~0.05 SOL max per coin,
   so the worst case on any single coin is bounded and the portfolio
   drawdown stays far under the 50% guardrail.
@@ -51,9 +58,9 @@ FIRST_BUY_LAMPORTS = 10_000_000          # 0.01 SOL: smallest stake the size
                                           # floor for a counted round trip.
 ADD_BUY_LAMPORTS = 40_000_000            # 0.04 SOL scale-in -> ~0.05 total.
 MIN_REAL_RESERVES_FIRST = 1_000_000_000  # 1 SOL real reserves to buy 0.01.
-MIN_REAL_RESERVES_ADD = 1000000000000000000
+MIN_REAL_RESERVES_ADD = 5_000_000_000    # 5 SOL real reserves to add 0.04.
 MIN_ENTRY_RISE_BPS = 100                  # buy only above launch price +1%.
-MAX_ENTRY_RISE_BPS = 2500
+MAX_ENTRY_RISE_BPS = 2500                 # do not chase a coin already up
                                           # more than this vs launch (a
                                           # vertical spike usually reverts).
 ADD_RISE_BPS = 2000                       # scale in only at +20% vs first lot.
@@ -62,10 +69,18 @@ ADD_QUICK_SLOTS = 0                       # ...or within this many slots of the
                                           # off): tops the stake up to ~0.05
                                           # SOL at near-entry price as soon
                                           # as the size cap allows it.
-TAKE_PROFIT_BPS = 2500
-STOP_LOSS_BPS = -1500
-TIME_EXIT_SLOTS = 200
-                                          # many slots (~85 s of chain time).
+TAKE_PROFIT_BPS = 4000                    # +40% vs first-lot entry price.
+STOP_LOSS_BPS = -2500                     # -25% vs first-lot entry price.
+TIME_EXIT_SLOTS = 2000                    # sell a stalled broad position
+                                          # after this many slots.
+NARROW_STOP_LOSS_BPS = -1000             # -10%: narrow coins are dumped fast.
+NARROW_EXIT_SLOTS = 100                  # ...or after this many slots.
+UNKNOWN_EXIT_SLOTS = 200                 # no verdict yet after this long:
+                                          # treat as narrow and exit.
+BREADTH_MIN_BUYS = 4                      # breadth verdict on the first five
+BREADTH_MIN_BUYERS = 4                    # trades: buys, distinct buyers,
+BREADTH_MIN_BUY_VOL = 2_000_000_000      # buy volume (lamports).
+BREADTH_TRADES = 5
 MAX_SLIPPAGE_BPS = 500                    # 5%: a fill worse than this is
                                           # rejected for free, so we retry
                                           # next batch instead of chasing.
@@ -103,6 +118,10 @@ class Coin:
         "first_lot_slot",
         "added",
         "done",
+        "early_buys",
+        "early_buyers",
+        "early_buy_vol",
+        "breadth",
     )
 
     def __init__(self, mint, created_slot, launch_vq, launch_vt):
@@ -116,14 +135,18 @@ class Coin:
         self.first_lot_slot = -1
         self.added = False
         self.done = False       # entry finished: exited, completed, or written off
+        self.early_buys = 0     # buys among the first BREADTH_TRADES trades
+        self.early_buyers = set()  # distinct buyers among those buys
+        self.early_buy_vol = 0  # buy volume (lamports) among those buys
+        self.breadth = None     # None = verdict not in yet; True/False after
 
 
 class Bot:
     def __init__(self, state):
         self.state = state
         self.coins = {}          # mint -> Coin, insertion order
-        self.pending_buy = {}    # mint -> client_id of an unfilled buy
-        self.pending_sell = {}   # mint -> client_id of an unfilled sell
+        self.pending_buy = {}    # mint -> True while a buy is unfilled
+        self.pending_sell = {}   # mint -> True while a sell is unfilled
 
     # -- fills: learn what actually landed -------------------------------
     def apply_fills(self, batch):
@@ -139,22 +162,19 @@ class Bot:
             if fill["side"] == "buy":
                 self.pending_buy.pop(mint, None)
                 if coin.first_lot_slot < 0:
-                    # Entry price of the first lot from the fill's own curve
-                    # movement is not reported; use the position's average
-                    # cost, which the account reports after the fill.
+                    # Entry price of the first lot from the position's
+                    # average cost, which the account reports after the fill.
                     holding = self.state.positions.get(mint)
                     if holding is not None and holding.token_amount > 0:
-                        entry_vq = holding.cost_lamports
-                        entry_vt = holding.token_amount
-                        coin.first_lot_vq = entry_vq
-                        coin.first_lot_vt = entry_vt
+                        coin.first_lot_vq = holding.cost_lamports
+                        coin.first_lot_vt = holding.token_amount
                         coin.first_lot_slot = fill["slot"]
             else:
                 self.pending_sell.pop(mint, None)
                 if mint not in self.state.positions:
                     coin.done = True
 
-    # -- events: track launches and trade counts --------------------------
+    # -- events: track launches, trade counts, breadth --------------------
     def apply_events(self, batch):
         for event in batch["events"]:
             kind = event["event"]
@@ -179,10 +199,29 @@ class Bot:
                     )
                     coin = self.coins[mint]
                 coin.trades += 1
+                if coin.trades <= BREADTH_TRADES:
+                    if event["is_buy"]:
+                        coin.early_buys += 1
+                        coin.early_buyers.add(event["user"])
+                        coin.early_buy_vol += int(event["sol_amount"])
+                    if coin.trades == BREADTH_TRADES:
+                        coin.breadth = (
+                            coin.early_buys >= BREADTH_MIN_BUYS
+                            and len(coin.early_buyers) >= BREADTH_MIN_BUYERS
+                            and coin.early_buy_vol >= BREADTH_MIN_BUY_VOL
+                        )
             elif kind == "CompleteEvent":
                 coin = self.coins.get(mint)
                 if coin is not None:
                     coin.done = True
+
+    def exit_params(self, coin):
+        """(take_profit_bps, stop_loss_bps, time_exit_slots) for this coin."""
+        if coin.breadth is True:
+            return TAKE_PROFIT_BPS, STOP_LOSS_BPS, TIME_EXIT_SLOTS
+        if coin.breadth is False:
+            return TAKE_PROFIT_BPS, NARROW_STOP_LOSS_BPS, NARROW_EXIT_SLOTS
+        return TAKE_PROFIT_BPS, STOP_LOSS_BPS, UNKNOWN_EXIT_SLOTS
 
     # -- one batch ---------------------------------------------------------
     def decide(self, batch):
@@ -206,12 +245,13 @@ class Bot:
             move = ratio_bps(cur_vq, cur_vt, coin.first_lot_vq, coin.first_lot_vt)
             if move is None:
                 continue
+            tp, sl, exit_slots = self.exit_params(coin)
             exit_now = False
-            if move >= TAKE_PROFIT_BPS or move <= STOP_LOSS_BPS:
+            if move >= tp or move <= sl:
                 exit_now = True
             elif (
                 coin.first_lot_slot >= 0
-                and state.slot - coin.first_lot_slot >= TIME_EXIT_SLOTS
+                and state.slot - coin.first_lot_slot >= exit_slots
             ):
                 exit_now = True
             if exit_now:
@@ -225,11 +265,13 @@ class Bot:
                 )
                 self.pending_sell[mint] = True
 
-        # 2) Scale-ins on proven winners (only if a slot is still free is
-        #    irrelevant: adding to an open position opens no new slot).
+        # 2) Scale-ins on proven broad winners (adding to an open position
+        #    opens no new slot).
         for mint, holding in list(state.positions.items()):
             coin = self.coins.get(mint)
             if coin is None or coin.added or coin.done:
+                continue
+            if coin.breadth is not True:
                 continue
             if mint in self.pending_buy or mint in self.pending_sell:
                 continue
